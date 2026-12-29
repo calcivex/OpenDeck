@@ -41,6 +41,34 @@ export class CanvasLock {
 	}
 }
 
+// The webview occasionally fires neither event for an image, so try again if nothing happens.
+// Give up after a few seconds, as the key's lock is held in the meantime and would otherwise never be released.
+function loadImage(source: string): Promise<HTMLImageElement> {
+	return new Promise((resolve, reject) => {
+		let attempts = 0;
+		const attempt = () => {
+			if (attempts++ == 10) {
+				clearInterval(timer);
+				reject(new Error("Timed out loading image"));
+				return;
+			}
+			const image = document.createElement("img");
+			image.crossOrigin = "anonymous";
+			image.onload = () => {
+				clearInterval(timer);
+				resolve(image);
+			};
+			image.onerror = (error) => {
+				clearInterval(timer);
+				reject(error);
+			};
+			image.src = source;
+		};
+		const timer = setInterval(attempt, 500);
+		attempt();
+	});
+}
+
 export async function renderImage(
 	canvas: HTMLCanvasElement | null,
 	slotContext: Context | null,
@@ -76,15 +104,8 @@ export async function renderImage(
 
 	try {
 		// Load image
-		const image = document.createElement("img");
-		image.crossOrigin = "anonymous";
 		const imageSource = state.image_override ?? state.image;
-		image.src = processImage ? getImage(imageSource, fallback) : imageSource;
-		if (image.src == undefined) return;
-		await new Promise((resolve, reject) => {
-			image.onload = resolve;
-			image.onerror = reject;
-		});
+		const image = await loadImage(processImage ? getImage(imageSource, fallback) : imageSource);
 
 		context.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -145,23 +166,13 @@ export async function renderImage(
 	}
 
 	if (showOk) {
-		const okImage = document.createElement("img");
-		okImage.crossOrigin = "anonymous";
-		okImage.src = "/ok.png";
-		await new Promise((resolve) => {
-			okImage.onload = resolve;
-		});
-		context.drawImage(okImage, 0, 0, canvas.width, canvas.height);
+		const okImage = await loadImage("/ok.png").catch(() => null);
+		if (okImage) context.drawImage(okImage, 0, 0, canvas.width, canvas.height);
 	}
 
 	if (showAlert) {
-		const alertImage = document.createElement("img");
-		alertImage.crossOrigin = "anonymous";
-		alertImage.src = "/alert.png";
-		await new Promise((resolve) => {
-			alertImage.onload = resolve;
-		});
-		context.drawImage(alertImage, 0, 0, canvas.width, canvas.height);
+		const alertImage = await loadImage("/alert.png").catch(() => null);
+		if (alertImage) context.drawImage(alertImage, 0, 0, canvas.width, canvas.height);
 	}
 
 	// Make the image smaller while the button is pressed.
