@@ -4,7 +4,7 @@ use crate::encoder_layouts::generate_encoder_image;
 use crate::plugins::{DEVICE_NAMESPACES, info_param::DeviceInfo};
 
 use base64::Engine;
-use image::ImageFormat;
+use image::{DynamicImage, ImageFormat};
 use serde::Serialize;
 use std::io::Cursor;
 
@@ -73,12 +73,35 @@ pub async fn update_image(context: crate::shared::Context, image: Option<String>
 	Ok(())
 }
 
+/// Like `update_image`, but for a dial that's already drawn, so it doesn't need the profile locks
+pub async fn update_encoder_image(context: crate::shared::Context, image: DynamicImage) -> Result<(), anyhow::Error> {
+	if let Some(plugin) = DEVICE_NAMESPACES.read().await.get(&context.device[..2]) {
+		send_to_plugin(
+			plugin,
+			&SetImageEvent {
+				event: "setImage",
+				device: context.device,
+				controller: Some(context.controller),
+				position: Some(context.position),
+				image: Some(encode_jpeg_data_uri(&image)?),
+			},
+		)
+		.await?;
+	} else if context.device.starts_with("sd-") {
+		crate::elgato::update_encoder_image(&context.device, context.position, image).await?;
+	}
+
+	Ok(())
+}
+
 async fn to_encoder_jpeg_data_uri(context: &crate::shared::Context, image: &str) -> Result<String, anyhow::Error> {
 	let data = image.split_once(',').unwrap().1;
 	let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
 
-	let img = generate_encoder_image(context, &bytes).await?;
+	encode_jpeg_data_uri(&generate_encoder_image(context, &bytes).await?)
+}
 
+fn encode_jpeg_data_uri(img: &DynamicImage) -> Result<String, anyhow::Error> {
 	let mut buf = Vec::new();
 	img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Jpeg)?;
 	let encoded = base64::engine::general_purpose::STANDARD.encode(&buf);

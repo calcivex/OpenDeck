@@ -40,17 +40,7 @@ pub async fn update_image(context: &crate::shared::Context, image: Option<&str>)
 			let data = image.split_once(',').unwrap().1;
 			let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
 			if context.controller == "Encoder" {
-				let mut img = generate_encoder_image(context, &bytes).await?;
-				let Some(format) = device.kind().lcd_image_format() else {
-					return Err(anyhow::anyhow!("Failed to get LCD image format"));
-				};
-				img = match format.rotation {
-					ImageRotation::Rot0 => img,
-					ImageRotation::Rot90 => img.rotate90(),
-					ImageRotation::Rot180 => img.rotate180(),
-					ImageRotation::Rot270 => img.rotate270(),
-				};
-				device.write_lcd(context.position as u16 * 200, 0, &ImageRect::from_image_async(img)?).await?;
+				write_encoder_image(device, context.position, generate_encoder_image(context, &bytes).await?).await?;
 			} else if context.controller == "Infobar" {
 				let img = image::load_from_memory(&bytes)?;
 				let Some(format) = device.kind().lcd_image_format() else {
@@ -65,17 +55,7 @@ pub async fn update_image(context: &crate::shared::Context, image: Option<&str>)
 				device.set_button_image(context.position, image::load_from_memory(&bytes)?).await?;
 			}
 		} else if context.controller == "Encoder" {
-			let mut img = image::DynamicImage::new_rgb8(200, 100);
-			let Some(format) = device.kind().lcd_image_format() else {
-				return Err(anyhow::anyhow!("Failed to get LCD image format"));
-			};
-			img = match format.rotation {
-				ImageRotation::Rot0 => img,
-				ImageRotation::Rot90 => img.rotate90(),
-				ImageRotation::Rot180 => img.rotate180(),
-				ImageRotation::Rot270 => img.rotate270(),
-			};
-			device.write_lcd(context.position as u16 * 200, 0, &ImageRect::from_image_async(img)?).await?;
+			write_encoder_image(device, context.position, image::DynamicImage::new_rgb8(200, 100)).await?;
 		} else if context.controller == "Infobar" {
 			let Some(format) = device.kind().lcd_image_format() else {
 				return Err(anyhow::anyhow!("Failed to get LCD image format"));
@@ -87,6 +67,31 @@ pub async fn update_image(context: &crate::shared::Context, image: Option<&str>)
 		} else {
 			device.clear_button_image(context.position).await?;
 		}
+		device.flush().await?;
+	}
+	Ok(())
+}
+
+async fn write_encoder_image(device: &AsyncStreamDeck, position: u8, img: image::DynamicImage) -> Result<(), anyhow::Error> {
+	let Some(format) = device.kind().lcd_image_format() else {
+		return Err(anyhow::anyhow!("Failed to get LCD image format"));
+	};
+	let img = match format.rotation {
+		ImageRotation::Rot0 => img,
+		ImageRotation::Rot90 => img.rotate90(),
+		ImageRotation::Rot180 => img.rotate180(),
+		ImageRotation::Rot270 => img.rotate270(),
+	};
+	device.write_lcd(position as u16 * 200, 0, &ImageRect::from_image_async(img)?).await?;
+	Ok(())
+}
+
+/// Show an already rendered encoder image.
+pub async fn update_encoder_image(id: &str, position: u8, img: image::DynamicImage) -> Result<(), anyhow::Error> {
+	if let Some(device) = ELGATO_DEVICES.read().await.get(id)
+		&& device.kind().is_visual()
+	{
+		write_encoder_image(device, position, img).await?;
 		device.flush().await?;
 	}
 	Ok(())

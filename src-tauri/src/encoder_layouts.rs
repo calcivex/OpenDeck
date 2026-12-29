@@ -13,7 +13,11 @@ use streamdeck_strip_render::layout::{LayoutItem, PixmapSource};
 pub async fn generate_encoder_image(context: &crate::shared::Context, fallback: &[u8]) -> Result<DynamicImage, anyhow::Error> {
 	let mut locks = acquire_locks_mut().await;
 	let slot = get_slot_mut(context, &mut locks).await?;
+	render_encoder_image(slot.as_mut(), fallback)
+}
 
+/// Draws the image for a dial. The caller must already hold the profile locks
+pub fn render_encoder_image(slot: Option<&mut ActionInstance>, fallback: &[u8]) -> Result<DynamicImage, anyhow::Error> {
 	// We need to borrow the encoder instance to render the image, so we'll take it, then give it back when we're done.
 	let img = if let Some(instance) = slot {
 		if let Some(mut encoder) = instance.action.encoder.take() {
@@ -26,7 +30,6 @@ pub async fn generate_encoder_image(context: &crate::shared::Context, fallback: 
 	} else {
 		None
 	};
-	drop(locks);
 
 	match img {
 		Some(img) => Ok(img),

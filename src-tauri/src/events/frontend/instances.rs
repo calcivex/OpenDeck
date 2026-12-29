@@ -3,6 +3,9 @@ use super::Error;
 use crate::shared::{Action, ActionContext, ActionInstance, ActionState, Context, config_dir};
 use crate::store::profiles::{LocksMut, acquire_locks, acquire_locks_mut, get_instance_mut, get_slot, get_slot_mut, save_profile_now};
 
+use std::sync::LazyLock;
+
+use dashmap::DashMap;
 use tauri::{AppHandle, Emitter, Manager, command};
 use tokio::fs::remove_dir_all;
 
@@ -284,10 +287,22 @@ pub async fn set_child_delay(parent_context: ActionContext, index: usize, delay_
 	Ok(parent_settings)
 }
 
+/// The last drawn image of each tile, per profile, so it can be shown instantly when switching back
+pub static DRAWN_IMAGES: LazyLock<DashMap<Context, String>> = LazyLock::new(DashMap::new);
+
 #[command]
-pub async fn update_image(context: Context, image: Option<String>) {
+pub async fn update_image(context: Context, image: Option<String>, transient: Option<bool>) {
 	if Some(&context.profile) != crate::store::profiles::DEVICE_STORES.write().await.get_selected_profile(&context.device).ok().as_ref() {
 		return;
+	}
+
+	// Only normal images are saved to the cache. The other states like ticked, pressed or an alert aren't
+	if let Some(image) = &image {
+		if !transient.unwrap_or(false) {
+			DRAWN_IMAGES.insert(context.clone(), image.clone());
+		}
+	} else {
+		DRAWN_IMAGES.remove(&context);
 	}
 
 	if let Err(error) = crate::events::outbound::devices::update_image(context, image).await {

@@ -1,8 +1,11 @@
 use super::Error;
+use super::instances::DRAWN_IMAGES;
 
-use crate::shared::DEVICES;
+use crate::encoder_layouts::render_encoder_image;
+use crate::shared::{Context, DEVICES, Profile};
 use crate::store::profiles::{PROFILE_STORES, acquire_locks_mut, get_device_profiles, save_profile_now};
 
+use base64::Engine;
 use tauri::{AppHandle, Emitter, Manager, command};
 
 #[command]
@@ -23,6 +26,45 @@ pub async fn get_selected_profile(device: String) -> Result<crate::shared::Profi
 	Ok(profile.value.clone())
 }
 
+/// Show the images that were last drawn for a profile, so that the device isn't blank until the frontend has redrawn all of them.
+async fn show_drawn_images(device: &str, profile: &mut Profile) {
+	if !DRAWN_IMAGES.iter().any(|entry| entry.key().device == device && entry.key().profile == profile.id) {
+		let _ = crate::events::outbound::devices::clear_screen(device.to_owned()).await;
+		return;
+	}
+
+	for (controller, slots) in [("Keypad", &mut profile.keys), ("Encoder", &mut profile.sliders), ("Infobar", &mut profile.infobars)] {
+		for (position, slot) in slots.iter_mut().enumerate() {
+			let context = Context {
+				device: device.to_owned(),
+				profile: profile.id.clone(),
+				controller: controller.to_owned(),
+				position: position as u8,
+			};
+			let image = slot.as_ref().and_then(|_| DRAWN_IMAGES.get(&context).map(|image| image.clone()));
+
+			if controller == "Encoder" {
+				// We already hold the profile locks here, and update_image would wait for them forever when drawing a dial
+				let rendered = image.and_then(|image| {
+					let data = image.split_once(',')?.1;
+					let fallback = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+					render_encoder_image(slot.as_mut(), &fallback).ok()
+				});
+				let _ = match rendered {
+					Some(image) => crate::events::outbound::devices::update_encoder_image(context, image).await,
+					None => crate::events::outbound::devices::update_image(context, None).await,
+				};
+			} else {
+				let _ = crate::events::outbound::devices::update_image(context, image).await;
+			}
+		}
+	}
+}
+
+fn forget_drawn_images(device: &str, profile: &str) {
+	DRAWN_IMAGES.retain(|context, _| context.device != device || context.profile != profile);
+}
+
 #[allow(clippy::flat_map_identity)]
 #[command]
 pub async fn set_selected_profile(device: String, id: String) -> Result<(), Error> {
@@ -31,12 +73,17 @@ pub async fn set_selected_profile(device: String, id: String) -> Result<(), Erro
 		return Err(Error::new(format!("device {device} not found")));
 	}
 
+	let selected_profile = locks.device_stores.get_selected_profile(&device)?;
+
+	if selected_profile != id {
+		let new_profile = &mut locks.profile_stores.get_profile_store_mut(&DEVICES.get(&device).unwrap(), &id).await?.value;
+		show_drawn_images(&device, new_profile).await;
+	}
+
 	// If a profile save is pending for this device, save it immediately to prevent losing profile data
 	if let Err(error) = save_profile_now(&device, &mut locks).await {
 		log::error!("Failed to save profile for device {device}: {error}");
 	}
-
-	let selected_profile = locks.device_stores.get_selected_profile(&device)?;
 
 	if selected_profile != id {
 		let old_profile = &locks.profile_stores.get_profile_store(&DEVICES.get(&device).unwrap(), &selected_profile)?.value;
@@ -55,7 +102,6 @@ pub async fn set_selected_profile(device: String, id: String) -> Result<(), Erro
 				}
 			}
 		}
-		let _ = crate::events::outbound::devices::clear_screen(device.clone()).await;
 	}
 
 	// We must use the mutable version of get_profile_store in order to create the store if it does not exist.
@@ -87,6 +133,7 @@ pub async fn set_selected_profile(device: String, id: String) -> Result<(), Erro
 pub async fn delete_profile(device: String, profile: String) {
 	let mut profile_stores = PROFILE_STORES.write().await;
 	profile_stores.delete_profile(&device, &profile);
+	forget_drawn_images(&device, &profile);
 }
 
 #[command]
@@ -97,6 +144,9 @@ pub async fn rename_profile(device: String, old_id: String, new_id: String, reta
 	}
 
 	locks.profile_stores.rename_profile(&DEVICES.get(&device).unwrap(), &old_id, &new_id, retain).await?;
+	if !retain {
+		forget_drawn_images(&device, &old_id);
+	}
 
 	Ok(())
 }
